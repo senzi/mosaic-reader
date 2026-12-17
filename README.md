@@ -17,13 +17,30 @@ mosaic-reader demo --out runs/png
 mosaic-reader demo --quality 75 --out runs/webp
 ~~~
 
-也可用 python -m mosaic_reader 替代 mosaic-reader。首次运行需要构建字库和编译数值内核。build 默认保存到用户主目录下的 .cache/mosaic-reader/directwrite_v2.npz，已存在时可跳过，明确重建用 --force。所有子命令支持 --cache FILE。字库包含系统字体支持的 U+4E00 至 U+9FFF 字形、52 个英文字母、10 个数字和 18 个全角标点，参考机器生成 21,072 个字符，每字四个横向起点。仓库提供生成器和标定参数，不分发字体或字模包。
+也可用 python -m mosaic_reader 替代 mosaic-reader。首次运行需要构建字库和编译数值内核。build 默认保存到用户主目录下的 .cache/mosaic-reader/directwrite_v3.npz，已存在时可跳过，明确重建用 --force。所有子命令支持 --cache FILE。字库包含系统字体支持的 U+4E00 至 U+9FFF 字形、52 个英文字母、10 个数字、空格、31 个 ASCII 标点和 18 个全角标点，参考机器生成 21,104 个字符，每字四个横向起点。仓库提供生成器和标定参数，不分发字体或字模包。
 
 demo 用相同种子生成四行随机汉字、已知布局和模拟马赛克。随机字没有语义。默认 seed 42，质量 0 表示 PNG，1 到 100 为有损 WebP。对照 truth.txt 检查 independent 和 visual 的命中数。模拟器与识别器共用采样假设，成绩仅供回归。单元测试可直接执行 python -m unittest discover -s tests。
 
+## 0.3 扫描与假设验证
+
+更新后重新安装并运行 build。新字库支持 @、空格和常用 ASCII 标点。下划线落在当前字框外，本版未收录。窄标点默认只在变宽搜索中参与，定宽可显式 --include。若自动模式漏掉英文段，请用 --mixed all。所有实验输出均在本机，对敏感文字建议使用独立的临时目录，命令历史也可能保存 --text 参数。
+
+以下命令先生成一个可复现的混排样本。--line 从 1 开始，按截图中的物理行编号。自动折行后从新一行重新定位。
+
+~~~powershell
+mosaic-reader demo --mixed-sample --out runs/sample
+mosaic-reader anchors runs/sample/sample.png --layout runs/sample/layout.json --line 1 --out runs/scan
+mosaic-reader verify runs/sample/sample.png --layout runs/sample/layout.json --line 1 --text "春日A38号" --text "春日A39号" --out runs/test
+mosaic-reader verify runs/sample/sample.png --layout runs/sample/layout.json --line 1 --span 75 129 --text A38 --text A39 --out runs/word
+~~~
+
+- anchors 沿行扫描完整字库，默认步长 0.5 px。--step 可选 0.25、0.5 或 1。anchors.json 按水平位置展示最多 --limit 个间隔至少 12 px 的候选点。support 是与该点前后相距一至两个全角字距附近的候选。锚点可帮助定位中文片段，不应直接拼接。英文连续字符请改用 verify。
+- verify 在相同像素区域比较多个 --text。省略 --span 时按行估宽，指定时使用截图绝对横坐标 LEFT RIGHT，边缘保留少量格子。按真实推进量组合字模的墨量，计算 36 个采样偏移的平均似然，无需生成随机截图。默认在起点左右 1 px 内按 0.25 px 搜索，--radius 可调到 16。--space 可指定所有普通空格的推进量（1 至 40 px），适合昵称分隔符。无法容纳的候选显示 overflow，不参与排名。若要比较不同长度的词，选取能包住最长候选的同一窗口，并注意邻字干扰。
+- verify.json 自动加入空字符串基线。delta 越小越好，只在同一次比较内有效。若所有文本均溢出，空白胜出没有解释力。rank 的 tail_blank_delta 是删去末位后的代价减原代价，非正时另给 trim_suggestion，保留原始 visual。不确定是否需要句尾标点时，将无标点版、标点版分别作为 --text 输入。
+
 ## 0.2 混排与非整数网格
 
-从旧版升级后重新安装并执行 build。v2 使用独立缓存文件，旧缓存仅能用于定宽。默认按文本区亮度跳变分别估计横、纵周期，搜索区间为 5.75 至 6.25 px，并将每条预测边界对齐到附近强跳变。JSON 的 grid.x / grid.y 给出 period 和 starts。手工 grid 或 --fixed-grid 沿用整数周期。
+从旧版升级后重新安装并执行 build。v3 使用独立缓存文件，v1 仅支持定宽，v2 缺少空格及 ASCII 标点。默认按文本区亮度跳变分别估计横、纵周期，搜索区间为 5.75 至 6.25 px，并将每条预测边界对齐到附近强跳变。JSON 的 grid.x / grid.y 给出 period 和 starts。手工 grid 或 --fixed-grid 沿用整数周期。
 
 ~~~powershell
 mosaic-reader demo --mixed-sample --out runs/mixed
@@ -31,7 +48,7 @@ mosaic-reader demo --mixed-sample --quality 75 --out runs/mixed75
 mosaic-reader rank input.png --mixed all --beam 8 --punctuation --out runs/recheck
 ~~~
 
-默认 --mixed auto 在定宽首选出现英数或单行气泡宽度残差至少 2.5 px 时尝试变宽。若定宽结果全为中文且损失更低，auto 保留定宽读法，mixed_delta 记录混排相对定宽的损失差。短英文、自动折行和宽度恰好接近整字的混排可能漏检，可指定 all 强制尝试，off 只跑定宽。--beam 取 1 至 32，默认 6。增加搜索路径数会增加计算量，不保证更准确。暂不支持空格、英文标点、连字、emoji 和字体回退的变宽建模。
+默认 --mixed auto 在定宽首选出现英数或单行气泡宽度残差至少 2.5 px 时尝试变宽。若定宽结果全为中文且损失更低，auto 保留定宽读法，mixed_delta 记录混排相对定宽的损失差。短英文、自动折行和宽度恰好接近整字的混排可能漏检，可指定 all 强制尝试，off 只跑定宽。--beam 取 1 至 32，默认 6。增加搜索路径数会增加计算量，不保证更准确。不支持连字、emoji 和字体回退的变宽建模。
 
 混排行 mode 为 mixed。DirectWrite 字体度量决定每个候选的推进量 advance。搜索累计浮点位置，按四分之一像素取字模，并在后续字符不再影响某列时结算该列。paths 是完成的整行路径及相对损失，可能有不同的字数。fixed_visual、independent 和 origins 留作定宽对照。混排 slots 只比较固定邻字且推进量相同的替换字，gap 为空表示没有同宽竞争项，不代表确定。--include 在混排位仅能报告同宽字。若无路径到达预计行尾，返回定宽结果。punctuation_suggestion 为单独偏移各标点的建议，不会覆盖 visual。
 

@@ -45,7 +45,13 @@ def joint(
     ph = grid(image) if phase is None else phase
     a, xx0, yy0 = samples(image, ph)
     e = score(image, [[x, y, 1, bg] for x in xs], bank, sd, ph)
-    forced = [chars.index(c) for c in extra if c in chars]
+    # Narrow marks cannot occupy a full CJK slot. Score them in mixed
+    # search or via an explicit include, not as full-width punctuation.
+    narrow = [
+        h for h, c in enumerate(chars) if c.isascii() and not c.isalnum() and c != "@"
+    ]
+    e[:, narrow] = np.inf
+    forced = [chars.index(c) for c in extra if c in chars and c != " "]
     ids = [
         np.unique(
             [*row.argsort()[:width], *range(len(chars) - 18, len(chars)), *forced]

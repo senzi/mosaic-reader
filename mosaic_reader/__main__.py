@@ -10,6 +10,7 @@ from PIL import Image
 
 from .demo import simulate, simulate_mixed
 from .mixed import search
+from .evidence import anchors, verify, tail
 from .geometry import detect, grid, adaptive
 from .joint import joint
 from .model import CACHE, generate, load, prepare
@@ -205,6 +206,7 @@ def analyze(args, chars, bank, widths):
                     if alt["delta"] < 0:
                         suggestions[j] = alt["char"]
             line["punctuation_suggestion"] = "".join(suggestions)
+        tail(a, phase, line, bank, chars, sd)
         output["lines"].append(line)
     return output
 
@@ -226,10 +228,13 @@ def save(result, out):
                         slot["x"],
                         line["y"],
                         slot["gap"],
-                        " ".join(f"{t}+{d}" for t, d in slot["candidates"]),
+                        "candidates: "
+                        + " ".join(f"{t}+{d}" for t, d in slot["candidates"]),
                     ]
                 )
             print(line["line"], line["visual"])
+            if "trim_suggestion" in line:
+                print("  blank:", line["trim_suggestion"])
             if line.get("punctuation_suggestion", line["visual"]) != line["visual"]:
                 print("  punctuation:", line["punctuation_suggestion"])
 
@@ -270,6 +275,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
     for cmd, help_text in [
+        ("anchors", "Find strong glyph matches across a line"),
+        ("verify", "Compare whole lines or words on identical tiles"),
         ("build", "Generate a DirectWrite cache"),
         ("rank", "Rank screenshot candidates"),
         ("demo", "Run a synthetic regression"),
@@ -283,7 +290,19 @@ def main():
                 "--force", action="store_true", help="replace an existing cache"
             )
             continue
-        if cmd == "rank":
+        if cmd in ("anchors", "verify"):
+            p.add_argument("--line", type=int, required=True)
+            if cmd == "anchors":
+                p.add_argument(
+                    "--step", type=float, choices=[0.25, 0.5, 1], default=0.5
+                )
+                p.add_argument("--limit", type=int, default=24)
+            else:
+                p.add_argument("--text", action="append", required=True)
+                p.add_argument("--span", nargs=2, type=float)
+                p.add_argument("--radius", type=float, default=1)
+                p.add_argument("--space", type=float)
+        if cmd != "demo":
             p.add_argument("image", type=Path)
             p.add_argument(
                 "--layout", type=Path, help="manual JSON with lines and optional grid"
@@ -310,6 +329,11 @@ def main():
         p.add_argument(
             "--sd", type=float, help="noise scale, default .003 for G or .009 for Y"
         )
+        if cmd in ("anchors", "verify"):
+            p.add_argument("--fixed-grid", action="store_true")
+            p.add_argument("--channel", choices=["auto", "G", "Y"], default="auto")
+            p.set_defaults(width=48, top=12, include="", beam=6)
+            continue
         p.add_argument(
             "--mixed",
             choices=("auto", "all", "off"),
@@ -363,6 +387,49 @@ def main():
         if missing:
             parser.error(f"not in dictionary: {sorted(missing)}")
         bank = prepare(green)
+        if args.command in ("anchors", "verify"):
+            a, rows, phase, sd, channel = read_image(args)
+            if not 1 <= args.line <= len(rows):
+                parser.error("invalid line number")
+            row = rows[args.line - 1]
+            data = dict(line=args.line, sd=sd, channel=channel)
+            if args.command == "anchors":
+                if args.limit < 1:
+                    parser.error("limit must be positive")
+                data["anchors"] = anchors(
+                    a, phase, row, sd, bank, chars, args.step, args.limit
+                )
+            else:
+                if len(bank) != 4:
+                    parser.error("verify requires a quarter-pixel cache")
+                if (
+                    not 0 <= args.radius <= 16
+                    or args.radius * 4 % 1
+                    or (args.space is not None and not 1 <= args.space <= 40)
+                ):
+                    parser.error(
+                        "radius must be 0..16 in quarter pixels, space must be 1..40"
+                    )
+                data.update(
+                    verify(
+                        a,
+                        phase,
+                        row,
+                        sd,
+                        bank,
+                        chars,
+                        widths,
+                        args.text,
+                        args.span,
+                        args.radius,
+                        args.space,
+                    )
+                )
+            args.out.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+            (args.out / (args.command + ".json")).write_text(text, "utf8")
+            print(text)
+            return
         result = (
             demo(args, chars, green, bank, widths)
             if args.command == "demo"

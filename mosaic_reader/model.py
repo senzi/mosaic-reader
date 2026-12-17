@@ -13,7 +13,7 @@ LUT = np.array(
     [242, 228, 216, 203, 191, 178, 164, 151, 138, 125, 112, 98, 84, 69, 54, 39, 22],
     dtype=np.uint8,
 )
-CACHE = Path.home() / ".cache" / "mosaic-reader" / "directwrite_v2.npz"
+CACHE = Path.home() / ".cache" / "mosaic-reader" / "directwrite_v3.npz"
 
 
 def generate(cache=CACHE):
@@ -26,6 +26,8 @@ def generate(cache=CACHE):
         "".join(map(chr, range(0x4E00, 0xA000)))
         + string.ascii_letters
         + string.digits
+        + string.punctuation
+        + " "
         + "，。！？、…～：；（）“”《》【】—"
     ):
         try:
@@ -34,7 +36,7 @@ def generate(cache=CACHE):
             )
         except ValueError:
             continue
-        if not raw.any():
+        if not raw.any() and c != " ":
             continue
         letters.append(c)
         advances.append(face.advance(c, 28.5) if c.isascii() else 28.5)
@@ -53,7 +55,7 @@ def load(cache=CACHE, with_widths=False):
     if (
         green.shape not in [(m, len(chars), 28, 29) for m in (2, 4)]
         or advances.shape != (len(chars),)
-        or not np.all((advances >= 6) & (advances <= 31))
+        or not np.all((advances >= 6) & (advances <= 35))
         or green.dtype != np.uint8
         or green.min() < 22
         or green.max() > 242
