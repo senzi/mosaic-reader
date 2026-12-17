@@ -8,8 +8,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .demo import simulate
-from .geometry import detect, grid
+from .demo import simulate, simulate_mixed
+from .mixed import search
+from .geometry import detect, grid, adaptive
 from .joint import joint
 from .model import CACHE, generate, load, prepare
 
@@ -17,7 +18,15 @@ from .model import CACHE, generate, load, prepare
 def layout(path, manual, shape):
     if manual:
         data = json.loads(manual.read_text("utf-8-sig"))
-        rows = [[*row, 0] for row in data["lines"]]
+        rows = []
+        for row in data["lines"]:
+            if len(row) not in (4, 5):
+                raise ValueError("layout needs x,y,count,bg[,pixel_width]")
+            x, y, n, bg = row[:4]
+            slack = row[4] - 28.5 * n if len(row) == 5 else 0
+            if not abs(slack) <= 15:
+                raise ValueError("count should be round(pixel_width/28.5)")
+            rows.append([x, y, n, bg, slack])
         phase = data.get("grid")
         if phase is not None and (
             len(phase) != 2
@@ -43,7 +52,7 @@ def layout(path, manual, shape):
             or y + 28 > shape[0]
             or x < 0
             or x * 2 % 1
-            or x + 28.5 * (n - 1) + 28 > shape[1]
+            or x + 28.5 * n + min(0, slack) - 0.5 > shape[1]
             or bg not in (238, 242)
         ):
             raise ValueError(f"Invalid line {x,y,n,bg}")
@@ -66,10 +75,16 @@ def read_image(args):
                 ]
                 strip[:] = 22 + (strip - 22) * 220 / (207.123 - 22)
     sd = args.sd if args.sd is not None else (0.009 if compressed else 0.003)
-    return a, rows, ph or grid(a), sd, "Y" if compressed else "G"
+    return (
+        a,
+        rows,
+        ph or (grid(a) if args.fixed_grid else adaptive(a, rows)),
+        sd,
+        "Y" if compressed else "G",
+    )
 
 
-def analyze(args, chars, bank):
+def analyze(args, chars, bank, widths):
     a, rows, phase, sd, channel = read_image(args)
     output = dict(grid=phase, sd=sd, channel=channel, width=args.width, lines=[])
     for i, (x, y, n, bg, slack) in enumerate(rows, 1):
@@ -84,7 +99,7 @@ def analyze(args, chars, bank):
             if slack >= 3
             else [-0.5, 0]
         )
-        bounds = (x - 7, int(x + 28.5 * n + max(offsets)) + 2)
+        bounds = (x - 7, int(x + 28.5 * n + max(max(offsets), slack)) + 3)
 
         def evaluate(xs):
             return joint(
@@ -107,11 +122,54 @@ def analyze(args, chars, bank):
             origins=[dict(x=u, delta=round(cost - best, 3)) for cost, u, *_ in options],
             slots=[],
         )
+        line["mode"] = "fixed"
+        use_mixed = args.mixed == "all" or (
+            args.mixed == "auto"
+            and len(bank) == 4
+            and (any(t.isascii() for t in text) or abs(slack) >= 2.5)
+        )
+        xs = start + 28.5 * np.arange(n)
+        probes = {}
+        if use_mixed:
+            found = search(
+                a,
+                phase,
+                y,
+                bg,
+                [x] if args.layout else [x - 0.5, x],
+                x + n * 28.5 + slack,
+                chars,
+                bank,
+                widths,
+                sd,
+                args.beam,
+                args.punctuation,
+                bounds,
+            )
+            if found:
+                path, value, new_ranks, probes, paths = found
+                line["paths"] = paths
+                line["mixed_delta"] = round(value - best, 3)
+                if args.mixed == "all" or (
+                    any(widths[h] != 28.5 for _, h in path)
+                    and (value < best or any(t.isascii() for t in text))
+                ):
+                    line.update(
+                        mode="mixed",
+                        fixed_visual=text,
+                        visual=paths[0]["text"],
+                        x=path[0][0],
+                    )
+                    ranks = new_ranks
+                    xs = [u for u, h in path]
         for j, row in enumerate(ranks):
             slot = dict(
                 position=j + 1,
-                x=start + 28.5 * j,
-                gap=round(row[1][1], 3),
+                x=round(float(xs[j]), 4),
+                advance=round(float(widths[path[j][1]]), 4)
+                if line["mode"] == "mixed"
+                else 28.5,
+                gap=round(row[1][1], 3) if len(row) > 1 else None,
                 candidates=[[t, round(d, 3)] for t, d in row[: args.top]],
             )
             if args.include:
@@ -120,7 +178,10 @@ def analyze(args, chars, bank):
                     for k, (t, d) in enumerate(row, 1)
                     if t in args.include
                 }
-            if args.punctuation and any(t in chars[-18:] for t, d in row[:3]):
+            if line["mode"] == "mixed":
+                if j in probes:
+                    slot["punctuation"] = probes[j]
+            elif args.punctuation and any(t in chars[-18:] for t, d in row[:3]):
                 alternatives = []
                 for shift in np.arange(-2, 2.1, 0.5):
                     trial = start + 28.5 * np.arange(n)
@@ -136,6 +197,14 @@ def analyze(args, chars, bank):
                     for d, t, dx in sorted(alternatives)[:10]
                 ]
             line["slots"].append(slot)
+        if args.punctuation:
+            suggestions = list(line["visual"])
+            for j, slot in enumerate(line["slots"]):
+                if slot.get("punctuation") and suggestions[j] in chars[-18:]:
+                    alt = slot["punctuation"][0]
+                    if alt["delta"] < 0:
+                        suggestions[j] = alt["char"]
+            line["punctuation_suggestion"] = "".join(suggestions)
         output["lines"].append(line)
     return output
 
@@ -161,11 +230,20 @@ def save(result, out):
                     ]
                 )
             print(line["line"], line["visual"])
+            if line.get("punctuation_suggestion", line["visual"]) != line["visual"]:
+                print("  punctuation:", line["punctuation_suggestion"])
 
 
-def demo(args, chars, green, bank):
+def demo(args, chars, green, bank, widths):
     args.out.mkdir(parents=True, exist_ok=True)
-    _, mask, rows, ids = simulate(green, np.random.default_rng(args.seed), 4)
+    rng = np.random.default_rng(args.seed)
+    if args.mixed_sample:
+        mask, rows, truth = simulate_mixed(chars, green, widths, rng)
+    else:
+        _, mask, rows, ids = simulate(
+            green, rng, 4, [j for j, c in enumerate(chars) if "一" <= c <= "鿿"]
+        )
+        truth = ["".join(chars[h] for h in group) for group in ids.reshape(4, 10)]
     args.layout = args.out / "layout.json"
     args.layout.write_text(json.dumps(dict(lines=rows)), "utf8")
     args.image = args.out / ("sample.webp" if args.quality else "sample.png")
@@ -173,16 +251,14 @@ def demo(args, chars, green, bank):
         22 + (mask.astype(float)[:, :, None] - 22) * np.array([135, 220, 137]) / 220
     ).astype("uint8")
     Image.fromarray(rgb).save(args.image, quality=args.quality)
-    result = analyze(args, chars, bank)
-    truth = "".join(chars[h] for h in ids)
-    (args.out / "truth.txt").write_text(
-        "\n".join(truth[i : i + 10] for i in range(0, 40, 10)), "utf8"
-    )
+    result = analyze(args, chars, bank, widths)
+    (args.out / "truth.txt").write_text("\n".join(truth), "utf8")
     for key in ("independent", "visual"):
-        guess = "".join(line[key] for line in result["lines"])
-        print(
-            key, sum(x == y for x, y in zip(guess, truth, strict=True)), "/", len(ids)
+        correct = sum(
+            sum(a == b for a, b in zip(line[key], word))
+            for line, word in zip(result["lines"], truth)
         )
+        print(key, correct, "/", sum(map(len, truth)))
     return result
 
 
@@ -213,6 +289,11 @@ def main():
                 "--layout", type=Path, help="manual JSON with lines and optional grid"
             )
         else:
+            p.add_argument(
+                "--mixed-sample",
+                action="store_true",
+                help="variable width text and fractional mosaic grid",
+            )
             p.add_argument("--seed", type=int, default=42)
             p.add_argument(
                 "--quality",
@@ -228,6 +309,21 @@ def main():
         )
         p.add_argument(
             "--sd", type=float, help="noise scale, default .003 for G or .009 for Y"
+        )
+        p.add_argument(
+            "--mixed",
+            choices=("auto", "all", "off"),
+            default="auto",
+            help="search variable character widths",
+        )
+        p.add_argument(
+            "--beam",
+            type=int,
+            default=6,
+            help="mixed search hypotheses per step (1..32)",
+        )
+        p.add_argument(
+            "--fixed-grid", action="store_true", help="use a single integer 6px period"
         )
         p.add_argument("--channel", choices=["auto", "G", "Y"], default="auto")
         p.add_argument(
@@ -260,15 +356,17 @@ def main():
             parser.error("sd must be between 0 and 1")
         if args.command == "demo" and not 0 <= args.quality <= 100:
             parser.error("invalid quality")
-        chars, green = load(args.cache)
+        if not 1 <= args.beam <= 32:
+            parser.error("beam must be 1..32")
+        chars, green, widths = load(args.cache, with_widths=True)
         missing = set(args.include) - set(chars)
         if missing:
             parser.error(f"not in dictionary: {sorted(missing)}")
         bank = prepare(green)
         result = (
-            demo(args, chars, green, bank)
+            demo(args, chars, green, bank, widths)
             if args.command == "demo"
-            else analyze(args, chars, bank)
+            else analyze(args, chars, bank, widths)
         )
         save(result, args.out)
     except (OSError, ValueError, KeyError, TypeError) as exc:

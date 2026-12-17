@@ -11,7 +11,8 @@ description: 用本地 Mosaic Reader CLI 对自有或获授权的中文马赛克
 2. 对原图执行 python -m mosaic_reader rank INPUT --out RUN/base --punctuation。核对行数、气泡方向、字数、起点和换行。若气泡识别错位，按 README 写手动布局再运行。不同气泡之间不要拼成一句。
 3. 读取 candidates.json 并保留 visual 原值。比较 independent、gap、前几名、origins 和 punctuation。先列出像素支持的片段，再考虑常见搭配、昵称重叠、问答关系、标点配对。不能用流畅度证明像素中存在某个字。
 4. 对可疑位置另存一次 --width 96 --top 30 --include "候选字" 结果。需要时以默认 sd 的约 0.8 倍和 1.2 倍分别复测。核实 included 排名和损失，关注排序反转。遇到无法解释的空位保留 □。强制入围不等于验证通过。
-5. 输出每条消息的视觉首选、语义推测、置信度、关键证据和备选。明确列出所有改字、行号、字位、原排名或未入围原因。对疑点单独评级。未经揭晓的文本必须标为推测。
+5. 若出现英数、异常断句或尾部错位，运行 --mixed all --beam 8。检查 mode、paths、字位 x 和 advance。自动折行可提供手工布局第五项文字宽度。混排 gap 为空仅表示同宽候选不足。对照 --fixed-grid 与自适应网格，核对两轴周期及边界。将 punctuation_suggestion 和 visual 分开，避免把位置试探当成真值。
+6. 输出每条消息的视觉首选、语义推测、置信度、关键证据和备选。明确列出所有改字、行号、字位、原排名或未入围原因。对疑点单独评级。未经揭晓的文本必须标为推测。
 
 ## 置信度由 Agent 判断
 

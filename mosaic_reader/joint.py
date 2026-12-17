@@ -2,7 +2,7 @@
 
 import numpy as np
 from numba import njit
-from .geometry import cells, grid
+from .geometry import samples, grid
 from .model import score
 
 
@@ -43,7 +43,7 @@ def joint(
     image, xs, y, bg, bank, chars, sd=0.009, width=48, phase=None, bounds=None, extra=""
 ):
     ph = grid(image) if phase is None else phase
-    a = cells(image, ph)
+    a, xx0, yy0 = samples(image, ph)
     e = score(image, [[x, y, 1, bg] for x in xs], bank, sd, ph)
     forced = [chars.index(c) for c in extra if c in chars]
     ids = [
@@ -56,9 +56,9 @@ def joint(
     pairs = [np.zeros((len(h), len(g))) for h, g in zip(ids, ids[1:])]
     xx = np.asarray(xs, dtype=int)
     lo, hi = bounds or (xx[0] - 6, xx[-1] + 29)
-    v = np.arange(a.shape[0]) * 6 + ph[1] - y
+    v = yy0 - y
     js = np.where((v >= -6) & (v <= 28))[0]
-    for i, u in enumerate(np.arange(a.shape[1]) * 6 + ph[0]):
+    for i, u in enumerate(xx0):
         if not lo <= u <= hi:
             continue
         active = np.where((u - xx >= -6) & (u - xx <= 29))[0]
@@ -72,7 +72,7 @@ def joint(
 
         def tiles(k):
             x = u - xx[k] + 9
-            mode = int(xs[k] % 1 * 2)
+            mode = int(xs[k] % 1 * len(bank))
             return np.stack(
                 [
                     bank[mode, ids[k], j + 9 : j + 15, x : x + 6].reshape(

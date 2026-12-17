@@ -51,11 +51,24 @@ class DWrite:
                 call(obj, 2)
                 obj.value = None
 
-    def glyph(self, char, size, mode=5, grid=0, x=0, y=0):
+    def index(self, char):
         idx = W()
         call(self.face, 11, (P, INT, P), (C.byref(INT(ord(char))), 1, C.byref(idx)))
         if not idx.value:
             raise ValueError(char)
+        return idx
+
+    def advance(self, char, size):
+        # IDWriteFontFace GetMetrics / GetDesignGlyphMetrics, in design units.
+        idx = self.index(char)
+        metrics = (W * 10)()
+        glyph = (INT * 7)()
+        call(self.face, 8, (P,), (metrics,), ret=None)
+        call(self.face, 10, (P, INT, P, INT), (C.byref(idx), 1, glyph, 0))
+        return size * glyph[1] / metrics[0]
+
+    def glyph(self, char, size, mode=5, grid=0, x=0, y=0):
+        idx = self.index(char)
         run = Run(self.face, size, 1, C.addressof(idx), None, None, 0, 0)
         a = get(
             self.factory,
