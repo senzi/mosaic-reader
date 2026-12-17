@@ -1,0 +1,14 @@
+*
+!/.gitignore
+!/README.md
+!/SKILL.md
+!/LICENSE
+!/pyproject.toml
+!/agents/
+!/agents/openai.yaml
+!/mosaic_reader/
+!/mosaic_reader/*.py
+!/docs/
+!/docs/*.md
+!/tests/
+!/tests/*.py

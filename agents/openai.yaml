@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mosaic Reader"
+  short_description: "Rank local mosaic candidates and assess uncertain readings"
+  default_prompt: "Use $mosaic-reader to review a local screenshot and report confidence."
